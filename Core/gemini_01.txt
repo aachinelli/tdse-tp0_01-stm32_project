@@ -1,0 +1,43 @@
+﻿1. Análisis de los archivos fuente
+startup_stm32f103rbtx.s (Código de inicio / Ensamblador)
+Este es el archivo de arranque (startup) escrito en lenguaje ensamblador para la arquitectura Cortex-M3. Sus funciones principales son:
+* Inicialización del hardware básico: Configura el puntero de pila (Stack Pointer) inicial apuntando a _estack.
+* Rutina Reset_Handler: Es el primer código que se ejecuta al encender o reiniciar el microcontrolador. Llama a la función SystemInit para configurar el sistema de reloj inicial.
+* Inicialización de memoria: Copia los datos inicializados (segmento .data) desde la memoria Flash hacia la memoria RAM (SRAM). Luego, llena con ceros el segmento .bss (donde van las variables globales no inicializadas o inicializadas en 0).
+* Llamada a main: Tras preparar el entorno en C, invoca las funciones constructoras estáticas y finalmente salta a la función main().
+* Tabla de vectores de interrupción: Define la tabla g_pfnVectors que asocia los distintos eventos del microcontrolador (como SysTick_Handler o EXTI15_10_IRQHandler) con sus respectivas subrutinas en la memoria.
+main.c (Lógica principal)
+Es el núcleo de tu aplicación escrito en C.
+* Variables: Define una variable global g_amin_cnt (notar que en el código se llama g_amin_cnt y no g_main_cnt como indicas) y una variable local main_cnt dentro de la función main.
+* Inicialización: Al entrar en main, llama a HAL_Init() para resetear los periféricos e inicializar la interfaz Flash y el Systick.
+* Configuración del reloj y periféricos: Llama a SystemClock_Config() para establecer la frecuencia de trabajo del microcontrolador. Luego inicializa los puertos GPIO (incluyendo un LED en LD2_Pin y un botón en B1_Pin) y la comunicación UART2 mediante MX_GPIO_Init() y MX_USART2_UART_Init().
+* Bucle infinito (while (1)): Cambia el estado (toggle) del pin del LED LD2, espera 500 milisegundos (HAL_Delay(500)), y luego incrementa las variables g_amin_cnt y main_cnt de forma indefinida.
+stm32f1xx_it.c (Manejo de interrupciones)
+Este archivo contiene el código que se ejecuta asíncronamente cuando ocurre una interrupción del hardware.
+* SysTick_Handler: Se llama periódicamente por el temporizador del sistema (SysTick). Ejecuta HAL_IncTick(), que incrementa un contador interno usado por la función HAL_Delay() en main.c para medir el paso de los milisegundos.
+* EXTI15_10_IRQHandler: Se activa cuando hay un evento en las líneas de interrupción externa de la 10 a la 15. Específicamente, llama a HAL_GPIO_EXTI_IRQHandler(B1_Pin), la cual procesa la interrupción del botón configurado en el pin B1.
+________________
+2. Evolución de las frecuencias (SysTick y SystemCoreClock)
+Desde el reset hasta el bucle infinito, los relojes evolucionan de la siguiente manera:
+1. En Reset_Handler y entrada a main: El microcontrolador arranca típicamente utilizando su oscilador interno (HSI) por defecto, que es de 8 MHz. En este momento inicial, la variable interna del sistema representativa de SystemCoreClock es de 8 MHz. El temporizador SysTick aún no ha sido configurado para operar como base de tiempo de la librería HAL.
+2. Durante HAL_Init(): Se inicializa el Systick. La librería HAL configura el SysTick para que interrumpa cada 1 milisegundo (una frecuencia de 1 kHz), basándose en el reloj inicial de 8 MHz.
+3. Durante SystemClock_Config(): Se modifica radicalmente la configuración del hardware:
+   * Se enciende el oscilador HSI.
+   * Se configura el PLL usando el HSI dividido por 2 (es decir, 4 MHz) como fuente.
+   * Se aplica un multiplicador de fase (PLL MUL) de 16. Esto eleva la frecuencia del núcleo (SYSCLK) a 4 MHz * 16 = 64 MHz.
+   * Se configuran los divisores de los buses AHB (divisor de 1) y APB.
+   * Al llamar a HAL_RCC_ClockConfig(), la variable SystemCoreClock se actualiza internamente a 64 MHz. La misma función ajusta automáticamente los registros del SysTick para que, a pesar del aumento de velocidad del procesador, siga generando una interrupción exactamente cada 1 milisegundo (frecuencia sostenida de 1 kHz).
+4. En el bucle while (1): SystemCoreClock se mantiene estable en 64 MHz y el SysTick opera a 1 kHz (1 ms de periodo).
+________________
+3. Evolución de las variables g_amin_cnt y main_cnt
+(Nota: Me referiré a g_amin_cnt tal como está escrito en tu archivo fuente).
+1. Fase de Reset (startup_stm32f103rbtx.s):
+   * g_amin_cnt (variable global inicializada en 0): Su espacio es asignado en la RAM. Durante la rutina de inicio, el ensamblador ejecuta un bucle (LoopFillZerobss / FillZerobss) que escribe ceros (0) en toda la sección .bss de la memoria. Por lo tanto, adquiere el valor 0.
+   * main_cnt (variable local): Aún no existe en memoria, ya que la función main() no ha sido llamada y el marco de la pila (stack frame) no ha sido creado.
+2. Entrada a main() (Antes del bucle):
+   * g_amin_cnt conserva el valor 0.
+   * El programa entra a la función e inicializa explícitamente main_cnt con el valor 0 (int main_cnt = 0;). En este punto, ambas variables valen 0.
+   * Durante las inicializaciones del hardware (HAL_Init, SystemClock_Config, etc.), no hay ninguna instrucción que afecte a estas variables, por lo que ambas entran al bucle while (1) valiendo 0.
+3. Dentro del bucle while (1):
+   * En la primera iteración, el programa enciende el LED, espera 500 ms y ejecuta g_amin_cnt++; y main_cnt++;. Ambas variables pasan a valer 1.
+   * Al continuar el bucle infinito, ambas variables se irán incrementando en una unidad cada ~500 milisegundos de forma paralela y siempre tendrán el mismo valor (1, 2, 3, 4...).
